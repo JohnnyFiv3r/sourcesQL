@@ -271,14 +271,47 @@ def test_a_thousand_lead_set_filters_fast(tmp_path):
             lead_set_id=reply["lead_set_id"] if reply else None,
         )
     assert reply["totals"]["leads"] == 1000
-    queries = [
-        "SELECT url FROM input.l WHERE host_rank <= 3 ORDER BY times_found DESC",
-        "SELECT url FROM (SELECT url, ROW_NUMBER() OVER (PARTITION BY host_query ORDER BY host_rank) AS n FROM input.l) AS ranked WHERE n = 1",
-    ]
-    for sql in queries:
-        started = time.perf_counter()
-        engine.query(query=sql, inputs={"l": lead_view(reply)})
-        assert time.perf_counter() - started < 2
+    queries = {
+        "rank filter": "SELECT url FROM input.l WHERE host_rank <= 3 ORDER BY times_found DESC",
+        "row_number": "SELECT url FROM (SELECT url, ROW_NUMBER() OVER (PARTITION BY host_query ORDER BY host_rank) AS n FROM input.l) AS ranked WHERE n = 1",
+    }
+    # Best of 5 per query: a slow filter path is slow every time, a paused process is slow once.
+    # A query takes 0.5-1.8s on a shared machine against the 2s ceiling, so 3 samples were not enough.
+    ceiling, attempts = 2.0, 5
+    found = {}
+    for name, sql in queries.items():
+        best = None
+        for _ in range(attempts):
+            started = time.perf_counter()
+            found[name] = engine.query(query=sql, inputs={"l": lead_view(reply)})["rows"]
+            elapsed = time.perf_counter() - started
+            best = elapsed if best is None else min(best, elapsed)
+            if elapsed < ceiling:
+                break
+        assert best < ceiling, (
+            f"{name} query: best of {attempts} took {best:.3f}s, ceiling {ceiling}s"
+        )
+    # Batch b holds sites 150*b onwards at ranks 1, 2, 3... under query q{b % 3}.
+    assert sorted(row["url"] for row in found["rank filter"]) == sorted(
+        f"https://site{batch * 150 + rank}.example/page" for batch in range(7) for rank in range(3)
+    )
+    # Every query has several rank-1 leads, so ROW_NUMBER may keep any one of them.
+    tied = {
+        "q0": {
+            "https://site0.example/page",
+            "https://site450.example/page",
+            "https://site900.example/page",
+        },
+        "q1": {"https://site150.example/page", "https://site600.example/page"},
+        "q2": {"https://site300.example/page", "https://site750.example/page"},
+    }
+    kept = [row["url"] for row in found["row_number"]]
+    assert len(kept) == 3, kept
+    assert sorted(query for url in kept for query, urls in tied.items() if url in urls) == [
+        "q0",
+        "q1",
+        "q2",
+    ], kept
     counted = engine.query(
         query="SELECT count(*) AS n FROM input.h", inputs={"h": lead_view(reply, "hits")}
     )
