@@ -296,9 +296,22 @@ def test_a_thousand_lead_set_filters_fast(tmp_path):
         f"https://site{batch * 150 + rank}.example/page" for batch in range(7) for rank in range(3)
     )
     # Every query has several rank-1 leads, so ROW_NUMBER may keep any one of them.
-    firsts = sorted(int(row["url"].split("site")[1].split(".")[0]) for row in found["row_number"])
-    assert len(firsts) == 3 and all(site % 150 == 0 for site in firsts)
-    assert sorted(f"q{site // 150 % 3}" for site in firsts) == ["q0", "q1", "q2"]
+    tied = {
+        "q0": {
+            "https://site0.example/page",
+            "https://site450.example/page",
+            "https://site900.example/page",
+        },
+        "q1": {"https://site150.example/page", "https://site600.example/page"},
+        "q2": {"https://site300.example/page", "https://site750.example/page"},
+    }
+    kept = [row["url"] for row in found["row_number"]]
+    assert len(kept) == 3, kept
+    assert sorted(query for url in kept for query, urls in tied.items() if url in urls) == [
+        "q0",
+        "q1",
+        "q2",
+    ], kept
     counted = engine.query(
         query="SELECT count(*) AS n FROM input.h", inputs={"h": lead_view(reply, "hits")}
     )
