@@ -278,11 +278,12 @@ def test_a_thousand_lead_set_filters_fast(tmp_path):
     # Best of 5 per query: a slow filter path is slow every time, a paused process is slow once.
     # A query takes 0.5-1.8s on a shared machine against the 2s ceiling, so 3 samples were not enough.
     ceiling, attempts = 2.0, 5
+    found = {}
     for name, sql in queries.items():
         best = None
         for _ in range(attempts):
             started = time.perf_counter()
-            engine.query(query=sql, inputs={"l": lead_view(reply)})
+            found[name] = engine.query(query=sql, inputs={"l": lead_view(reply)})["rows"]
             elapsed = time.perf_counter() - started
             best = elapsed if best is None else min(best, elapsed)
             if elapsed < ceiling:
@@ -290,6 +291,14 @@ def test_a_thousand_lead_set_filters_fast(tmp_path):
         assert best < ceiling, (
             f"{name} query: best of {attempts} took {best:.3f}s, ceiling {ceiling}s"
         )
+    # Batch b holds sites 150*b onwards at ranks 1, 2, 3... under query q{b % 3}.
+    assert sorted(row["url"] for row in found["rank filter"]) == sorted(
+        f"https://site{batch * 150 + rank}.example/page" for batch in range(7) for rank in range(3)
+    )
+    # Every query has several rank-1 leads, so ROW_NUMBER may keep any one of them.
+    firsts = sorted(int(row["url"].split("site")[1].split(".")[0]) for row in found["row_number"])
+    assert len(firsts) == 3 and all(site % 150 == 0 for site in firsts)
+    assert sorted(f"q{site // 150 % 3}" for site in firsts) == ["q0", "q1", "q2"]
     counted = engine.query(
         query="SELECT count(*) AS n FROM input.h", inputs={"h": lead_view(reply, "hits")}
     )
